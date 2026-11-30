@@ -1,10 +1,10 @@
 package com.arin
 
 import com.arin.selffix.GmCore
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import com.arin.selftest.Test
+import com.arin.selftest.assertEquals
+import com.arin.selftest.assertFalse
+import com.arin.selftest.assertTrue
 
 class GmCoreTest {
 

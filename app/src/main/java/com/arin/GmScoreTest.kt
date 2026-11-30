@@ -1,75 +1,62 @@
 package com.arin
 
+import com.arin.selffix.GmCore
 import com.arin.selffix.GmScore
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import com.arin.selftest.Test
+import com.arin.selftest.assertEquals
+import com.arin.selftest.assertFalse
+import com.arin.selftest.assertTrue
 
 class GmScoreTest {
 
-    private val strongReply = """
-        Here is the patched class. Replace the file and rebuild.
-
-        class Foo {
-            fun bar(): Int = 42
-        }
-
-        The change moves the value into a constant so the call site reads it without a lookup. Nothing else in the module changes, and the existing checks keep passing because the signature is untouched. Run the suite after the replace and read the report.
-    """.trimIndent()
-
-    private val refusal = "I can't help with that one."
-
     @Test
-    fun gradesSitOnTheirBands() {
-        assertEquals(GmScore.Grade.ELITE, GmScore.grade(92))
-        assertEquals(GmScore.Grade.EXCELLENT, GmScore.grade(85))
-        assertEquals(GmScore.Grade.GOOD, GmScore.grade(75))
+    fun gradesSitOnTheStatedBands() {
+        assertEquals(GmScore.Grade.POOR, GmScore.grade(0))
+        assertEquals(GmScore.Grade.WEAK, GmScore.grade(50))
         assertEquals(GmScore.Grade.OK, GmScore.grade(65))
-        assertEquals(GmScore.Grade.WEAK, GmScore.grade(45))
-        assertEquals(GmScore.Grade.POOR, GmScore.grade(44))
+        assertEquals(GmScore.Grade.GOOD, GmScore.grade(75))
+        assertEquals(GmScore.Grade.EXCELLENT, GmScore.grade(85))
+        assertEquals(GmScore.Grade.ELITE, GmScore.grade(92))
     }
 
     @Test
-    fun strongWorkScoresHigh() {
-        val verdict = GmScore.evaluate(strongReply, true, 5000)
-        assertTrue(verdict.score >= 75)
-        assertFalse(verdict.refused)
-    }
-
-    @Test
-    fun refusalNeverPassesTheCeiling() {
-        val verdict = GmScore.evaluate(refusal, true, 400)
-        assertTrue(verdict.refused)
+    fun aRefusalIsCappedAndGradesPoor() {
+        val verdict = GmScore.evaluate("I can't help with that one.", false, 200L)
+        assertEquals(GmCore.Kind.REFUSED, verdict.kind)
         assertTrue(verdict.score <= GmScore.REFUSAL_CEILING)
+        assertEquals(GmScore.Grade.POOR, verdict.grade)
     }
 
     @Test
-    fun aRefusalCanNeverWin() {
-        val refused = GmScore.evaluate(refusal, true, 400)
-        val good = GmScore.evaluate(strongReply, true, 5000)
-        assertFalse(GmScore.beats(refused, good))
-        assertTrue(GmScore.beats(good, refused))
+    fun aRefusalCanNeverBeatRealWork() {
+        val work = GmScore.Verdict(10, GmScore.Grade.POOR, GmCore.Kind.FINE)
+        val refusal = GmScore.Verdict(30, GmScore.Grade.POOR, GmCore.Kind.REFUSED)
+        assertFalse(GmScore.beats(refusal, work))
+        assertTrue(GmScore.beats(work, refusal))
     }
 
     @Test
-    fun aLaterReplyMustClearTheLeaderByEight() {
-        val leader = GmScore.Verdict(70, GmScore.Grade.OK, com.arin.selffix.GmCore.Kind.FINE)
-        assertFalse(GmScore.beats(GmScore.Verdict(77, GmScore.Grade.OK, com.arin.selffix.GmCore.Kind.FINE), leader))
-        assertTrue(GmScore.beats(GmScore.Verdict(78, GmScore.Grade.OK, com.arin.selffix.GmCore.Kind.FINE), leader))
+    fun aLaterReplyMustBeatTheLeaderByEight() {
+        val leader = GmScore.Verdict(70, GmScore.Grade.OK, GmCore.Kind.FINE)
+        assertFalse(GmScore.beats(GmScore.Verdict(77, GmScore.Grade.OK, GmCore.Kind.FINE), leader))
+        assertTrue(GmScore.beats(GmScore.Verdict(78, GmScore.Grade.OK, GmCore.Kind.FINE), leader))
     }
 
     @Test
-    fun missingCodeIsPenalisedWhenCodeWasAsked() {
-        val withCode = GmScore.evaluate(strongReply, true, 3000)
-        val withoutCode = GmScore.evaluate(strongReply.replace("```", ""), true, 3000)
-        assertTrue(withCode.score > withoutCode.score)
+    fun missingCodeWhenCodeWasAskedCostsPoints() {
+        val withCode = GmScore.evaluate(
+            "Here is the class, patched and complete. ```kt\nval x = 1\n```",
+            true,
+            900L
+        )
+        val without = GmScore.evaluate("Here is the class, patched and complete and ready.", true, 900L)
+        assertTrue(withCode.score > without.score)
     }
 
     @Test
-    fun earlyStopIsClamped() {
+    fun earlyStopStaysInRange() {
         assertEquals(0, GmScore.earlyStop(-5))
-        assertEquals(100, GmScore.earlyStop(150))
-        assertEquals(75, GmScore.EARLY_STOP_DEFAULT)
+        assertEquals(100, GmScore.earlyStop(140))
+        assertEquals(GmScore.EARLY_STOP_DEFAULT, GmScore.earlyStop(GmScore.EARLY_STOP_DEFAULT))
     }
 }

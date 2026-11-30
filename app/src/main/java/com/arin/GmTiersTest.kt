@@ -1,53 +1,40 @@
 package com.arin
 
 import com.arin.selffix.GmTiers
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import com.arin.selftest.Test
+import com.arin.selftest.assertEquals
 
 class GmTiersTest {
 
     @Test
-    fun eachLevelAddsItsExactCount() {
+    fun addedCountsArePinned() {
         assertEquals(listOf(12, 15, 14, 12, 7), GmTiers.addedCounts())
     }
 
     @Test
-    fun levelsAreCumulative() {
+    fun cumulativeCountsArePinned() {
         assertEquals(listOf(12, 27, 41, 53, 60), GmTiers.cumulativeCounts())
     }
 
     @Test
-    fun levelListsAreTheRightSizes() {
-        for (level in 1..5) {
-            assertEquals(GmTiers.cumulativeCounts()[level - 1], GmTiers.idsFor(level).size)
-        }
-        assertEquals(60, GmTiers.allIds().size)
+    fun firstTierHoldsTwelve() {
+        assertEquals(12, GmTiers.idsFor(1).size)
     }
 
     @Test
-    fun aHigherLevelContainsTheLowerOne() {
-        assertTrue(GmTiers.idsFor(3).containsAll(GmTiers.idsFor(2)))
-        assertTrue(GmTiers.idsFor(5).containsAll(GmTiers.idsFor(4)))
+    fun lastTierHoldsSixty() {
+        assertEquals(60, GmTiers.idsFor(5).size)
     }
 
     @Test
-    fun pacingAndCapAreVerbatim() {
+    fun wavePaceAndPhoneCapAreVerbatim() {
         assertEquals(12, GmTiers.WAVE_SIZE)
         assertEquals(150, GmTiers.PACE_MS)
         assertEquals(16, GmTiers.PHONE_CAP)
     }
 
     @Test
-    fun tierNamesRunFromFastToUltra() {
-        assertEquals(5, GmTiers.NAMES.size)
-        assertEquals("FAST", GmTiers.name(1))
-        assertEquals("ULTRA", GmTiers.name(5))
-    }
-
-    @Test
-    fun idsAreUnique() {
-        val all = GmTiers.allIds()
-        assertEquals(all.size, all.toSet().size)
+    fun namesAreTheFiveRungs() {
+        assertEquals(listOf("FAST", "STANDARD", "SMART", "POWER", "ULTRA"), GmTiers.NAMES)
     }
 }

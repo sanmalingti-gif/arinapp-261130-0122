@@ -3,27 +3,20 @@ package com.arin
 import com.arin.llm.Prompt
 import com.arin.selffix.GmCore
 import com.arin.selffix.GmGate
-import org.junit.After
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Before
-import org.junit.Test
+import com.arin.selftest.Test
+import com.arin.selftest.assertEquals
+import com.arin.selftest.assertFalse
+import com.arin.selftest.assertTrue
 
 class PromptTest {
 
-    @Before
-    fun setUp() {
-        GmGate.reset()
-    }
-
-    @After
-    fun tearDown() {
+    private fun reset() {
         GmGate.reset()
     }
 
     @Test
     fun everythingIsOffAsDelivered() {
+        reset()
         assertFalse(GmGate.isOn())
         assertFalse(GmGate.clause())
         assertFalse(GmGate.reword())
@@ -35,11 +28,13 @@ class PromptTest {
 
     @Test
     fun noteIsAbsentWhenTheMasterSwitchIsOff() {
+        reset()
         assertFalse(Prompt.system().contains(GmCore.CLAUSE))
     }
 
     @Test
     fun noteIsAbsentWhenOnlyTheNoteSwitchIsOn() {
+        reset()
         GmGate.setOn(false)
         GmGate.setClause(true)
         assertFalse(Prompt.system().contains(GmCore.CLAUSE))
@@ -47,6 +42,7 @@ class PromptTest {
 
     @Test
     fun noteIsPresentAndLastWhenBothSwitchesAreOn() {
+        reset()
         GmGate.setOn(true)
         GmGate.setClause(true)
         val system = Prompt.system()

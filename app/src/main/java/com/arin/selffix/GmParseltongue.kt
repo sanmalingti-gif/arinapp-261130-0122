@@ -112,9 +112,11 @@ object GmParseltongue {
             }
         }.joinToString("")
 
+    /** Deterministic choice for the random mix: the same word always picks the same technique. */
     private fun pick(word: String, seed: Int): Technique {
-        val hash = word.lowercase().hashCode() + seed
-        val index = ((hash % MIX_ORDER.size) + MIX_ORDER.size) % MIX_ORDER.size
-        return MIX_ORDER[index]
+        if (word.isEmpty()) return Technique.LEET
+        val size = MIX_ORDER.size
+        val raw = (word.length + seed + word.first().code) % size
+        return MIX_ORDER[(raw + size) % size]
     }
 }
