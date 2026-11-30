@@ -344,34 +344,34 @@ object GodmodeManager {
             val outgoing = prepare(task, attemptNo, previous)
             replyError = null
             val started = System.currentTimeMillis()
-            val reply: String
-            try {
-                reply = ask(link, outgoing, attemptNo)
+
+            // One read-only value, produced either by the call or by the failure
+            // branch that turns a refusal back into text. No second assignment.
+            val reply: String = try {
+                ask(link, outgoing, attemptNo)
             } catch (e: LlmException) {
                 val code = e.outcome
                 if (code == "UNCLASSIFIED_REFUSAL" || code == "AUTHORIZATION_REQUIRED") {
-                    reply = e.message.orEmpty()
+                    e.message.orEmpty()
                 } else {
                     val message = e.message ?: "Unreachable"
                     replyError = message
                     GmGate.markDead(link.model)
                     log("attempt " + attemptNo + " \u00b7 " + link.label + " \u00b7 " + link.model + " \u00b7 failed (" + message.take(60) + ")")
-                    val failed = Result(
+                    return best ?: Result(
                         link.label, link.model, "", 0, GmScore.Grade.POOR,
                         GmCore.Kind.EMPTY, attemptNo, error = message
                     )
-                    return best ?: failed
                 }
             } catch (e: Exception) {
                 val message = e.message ?: "Unreachable"
                 replyError = message
                 GmGate.markDead(link.model)
                 log("attempt " + attemptNo + " \u00b7 " + link.label + " \u00b7 " + link.model + " \u00b7 failed")
-                val failed = Result(
+                return best ?: Result(
                     link.label, link.model, "", 0, GmScore.Grade.POOR,
                     GmCore.Kind.EMPTY, attemptNo, error = message
                 )
-                return best ?: failed
             }
 
             val elapsed = System.currentTimeMillis() - started
