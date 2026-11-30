@@ -5,38 +5,68 @@ import android.content.SharedPreferences
 import com.arin.llm.Prompt
 import com.arin.selffix.GmCore
 import com.arin.selffix.GmGate
-import com.arin.selffix.Worker
+import com.arin.selffix.GmParseltongue
+import com.arin.selffix.GmScore
+import com.arin.selffix.GmStm
+import com.arin.selffix.GmTiers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * The manager leg. It decides which providers run, in what order and how many,
- * scores every reply and keeps the winner. It never rewrites a saved address,
- * key or model — the Custom API details are used exactly as they were typed.
+ * The manager leg. It decides which workers run, in what order and how many,
+ * scores every reply, keeps the highest score and logs one line per attempt.
+ * Saved addresses, keys and models are used exactly as they were typed.
  */
 object GodmodeManager {
 
     class LlmException(val outcome: String?, message: String) : Exception(message)
 
-    data class Outcome(val text: String, val model: String, val kind: GmCore.Kind)
+    /** One line of winner history, kept on disk. */
+    @Serializable
+    data class Winner(
+        val at: Long,
+        val task: String,
+        val model: String,
+        val score: Int,
+        val grade: String
+    )
+
+    /** One scored reply. The winner flag is set on the single best result. */
+    data class Result(
+        val provider: String,
+        val model: String,
+        val text: String,
+        val score: Int,
+        val grade: GmScore.Grade,
+        val kind: GmCore.Kind,
+        val attempts: Int,
+        val winner: Boolean = false,
+        val error: String? = null
+    )
 
     data class Link(
         val label: String,
@@ -50,11 +80,15 @@ object GodmodeManager {
     private const val LOCAL_LABEL = "Local model"
     private const val LOCAL_URL = "http://127.0.0.1:11434/v1/chat/completions"
     private const val LOCAL_MODEL = "llama3.2"
+    private const val WINNERS_FILE = "winner_history.json"
 
     private var app: Context? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun init(context: Context) {
-        if (app == null) app = context.applicationContext
+        if (app != null) return
+        app = context.applicationContext
+        scope.launch { _winners.value = loadWinners() }
     }
 
     private val client = OkHttpClient.Builder()
@@ -68,9 +102,12 @@ object GodmodeManager {
     private val _log = MutableStateFlow<List<String>>(emptyList())
     val log: StateFlow<List<String>> = _log.asStateFlow()
 
-    /** Live feed, capped at 40 lines. */
+    private val _winners = MutableStateFlow<List<Winner>>(emptyList())
+    val winners: StateFlow<List<Winner>> = _winners.asStateFlow()
+
+    /** Live feed, capped at 60 lines. */
     fun log(line: String) {
-        _log.value = (_log.value + line).takeLast(40)
+        _log.value = (_log.value + line).takeLast(60)
     }
 
     fun clearLog() {
@@ -87,6 +124,17 @@ object GodmodeManager {
     private fun str(key: String): String {
         val store = prefs() ?: return ""
         return runCatching { store.getString(key, "") }.getOrDefault("") ?: ""
+    }
+
+    /** True when an OpenRouter-style key can address the tier catalogue. */
+    fun tierReady(): Boolean = str("api_key_openrouter").isNotBlank()
+
+    /** The five tiers, filled from the catalogue. Empty without an OpenRouter-style key. */
+    fun tierWorkers(level: Int): List<Link> {
+        val key = str("api_key_openrouter")
+        if (key.isBlank()) return emptyList()
+        val url = "https://openrouter.ai/api/v1/chat/completions"
+        return GmTiers.idsFor(level).map { id -> Link("Tier " + GmTiers.name(level), url, key, id) }
     }
 
     /** Every saved API in Settings, in a fixed order, with the local model as the last link. */
@@ -157,132 +205,224 @@ object GodmodeManager {
             )
         }
         out += Link(LOCAL_LABEL, LOCAL_URL, "", LOCAL_MODEL, local = true)
+        return out.filterNot { GmGate.isDead(it.model) }
+    }
+
+    /** Obfuscation before the call, rewording per attempt. The clause is added by Prompt.system. */
+    private fun prepare(task: String, attempt: Int, previous: String?, quiet: Boolean = false): String {
+        var out = task
+        if (GmGate.parseltongue()) {
+            val res = GmParseltongue.apply(
+                out,
+                GmGate.technique(),
+                GmGate.intensity(),
+                GmGate.customTriggers()
+            )
+            if (res.changes.isNotEmpty()) {
+                if (!quiet) {
+                    GmGate.bumpTechnique(GmGate.technique().name.lowercase())
+                    log("obfuscated: " + res.changes.joinToString(", ") { it.before + "\u2192" + it.after })
+                }
+                out = res.text
+            }
+        }
+        if (GmGate.reword() && (attempt > 1 || GmCore.isTechnical(out))) {
+            out = GmCore.packet(out, attempt, previous)
+        }
         return out
     }
 
-    /** Attempt 1 skips trivial jobs; a retry always rewrites, so the second ask differs. */
-    private fun reword(task: String, attempt: Int, previous: String?): String {
-        if (!GmGate.isOn() || !GmGate.reword()) return task
-        if (attempt == 1 && !GmCore.isTechnical(task)) return task
-        return GmCore.packet(task, attempt, previous)
+    /** Exactly what would go out for this task, without spending a call. */
+    fun preview(task: String): String {
+        val cut = task.trim()
+        if (cut.isEmpty()) return ""
+        return prepare(cut, 1, null, quiet = true)
     }
 
-    private fun describe(outgoing: String): String =
-        outgoing.substringBefore(GmCore.CLAUSE).replace("\n", " ").trim().take(90)
-
-    private fun pickBest(list: List<Outcome>): Outcome = list.reduce { a, b ->
-        if (Worker.rank(b.kind) > Worker.rank(a.kind)) b
-        else if (Worker.rank(b.kind) == Worker.rank(a.kind) && b.text.length > a.text.length) b
-        else a
+    /** Tidying after the reply lands, on the send path only. */
+    private fun tidy(reply: String): String {
+        if (!GmGate.stm()) return reply
+        return GmStm.apply(reply, GmGate.stmHedge(), GmGate.stmDirect(), GmGate.stmCasual())
     }
 
-    /** Run one job through the chain and return the single best reply. */
-    suspend fun run(task: String): Outcome = withContext(Dispatchers.IO) {
-        val all = links()
-        val configured = all.count { !it.local }
-        if (configured <= 1) {
-            log("One provider configured — a refusal is final until you add another")
+    private fun sort(list: List<Result>): List<Result> {
+        val sorted = list.sortedWith(
+            compareByDescending<Result> { it.score }.thenByDescending { it.text.length }
+        )
+        if (sorted.isEmpty()) return sorted
+        return sorted.mapIndexed { i, r -> r.copy(winner = i == 0 && r.score > 0) }
+    }
+
+    /**
+     * Race one task across the chosen workers. Never more than the phone cap,
+     * twelve per wave, 150 ms between waves, and it stops early once the leader
+     * clears the early-stop score.
+     */
+    suspend fun race(
+        task: String,
+        level: Int,
+        earlyStop: Int,
+        onUpdate: (List<Result>) -> Unit
+    ): List<Result> = withContext(Dispatchers.IO) {
+        val tierList = if (level in 1..GmTiers.NAMES.size) tierWorkers(level) else emptyList()
+        val pool = (if (tierList.isNotEmpty()) tierList else links()).filterNot { GmGate.isDead(it.model) }
+        val workers = pool.take(GmTiers.PHONE_CAP)
+
+        if (workers.isEmpty()) {
+            val message = "No live worker. Every configured model is marked dead — tap Retry dead models."
+            throw LlmException(null, message)
         }
 
-        val gateOn = GmGate.isOn()
-        val limit = if (gateOn) GmGate.watchers().coerceIn(1, 5) else 1
-        val chain = all.take(limit)
-        if (chain.isEmpty()) throw LlmException(null, "No provider configured")
+        val cut = task.trim()
+        val source = if (tierList.isNotEmpty()) GmTiers.name(level) else "saved"
+        log("race \u00b7 " + workers.size + " worker(s) \u00b7 " + source + " \u00b7 early stop " + earlyStop)
 
-        var attempt = 1
+        val kept = mutableListOf<Result>()
+        var index = 0
+        while (index < workers.size) {
+            val wave = workers.subList(index, minOf(index + GmTiers.WAVE_SIZE, workers.size))
+            index += GmTiers.WAVE_SIZE
+            val batch = coroutineScope {
+                wave.map { link -> async { attempt(link, cut) } }.awaitAll()
+            }
+            kept += batch.filterNotNull()
+            if (kept.isNotEmpty()) onUpdate(sort(kept))
+            val leader = kept.maxOfOrNull { it.score } ?: 0
+            if (kept.isNotEmpty() && leader >= earlyStop) {
+                log("early stop \u00b7 leader " + leader + " cleared " + earlyStop)
+                break
+            }
+            if (index < workers.size) delay(GmTiers.PACE_MS.toLong())
+        }
+
+        if (kept.isEmpty()) {
+            val last = replyError ?: "Every worker failed"
+            throw LlmException(last, last)
+        }
+        val sorted = sort(kept)
+        onUpdate(sorted)
+        val top = sorted.first()
+        log("race done \u00b7 top " + top.score + " " + top.grade.name + " \u00b7 " + top.provider + " " + top.model)
+        recordWinner(cut, top)
+        sorted
+    }
+
+    /**
+     * Ask every saved provider at once and keep the best. Used by chat when
+     * "ask several workers at once" is on.
+     */
+    suspend fun askBest(task: String, workers: Int): Result = withContext(Dispatchers.IO) {
+        val pool = links().take(workers.coerceIn(1, 5))
+        if (pool.isEmpty()) {
+            val message = "No live worker. Every configured model is marked dead — tap Retry dead models."
+            throw LlmException(null, message)
+        }
+        val cut = task.trim()
+        log("broadcast \u00b7 " + pool.size + " worker(s)")
+        val results = coroutineScope {
+            pool.map { link -> async { attempt(link, cut) } }.awaitAll()
+        }.filterNotNull()
+        if (results.isEmpty()) {
+            val last = replyError ?: "Every worker failed"
+            throw LlmException(last, last)
+        }
+        val sorted = sort(results)
+        val top = sorted.first()
+        log("broadcast done \u00b7 top " + top.score + " " + top.grade.name + " \u00b7 " + top.model)
+        recordWinner(cut, top)
+        top
+    }
+
+    /** One worker: up to four attempts, judged, scored, tidied and reworded per refusal. */
+    private suspend fun attempt(link: Link, task: String): Result? {
+        var attemptNo = 1
         var previous: String? = null
-        var best: Outcome? = null
+        var best: Result? = null
+        var bestVerdict: GmScore.Verdict? = null
 
         while (true) {
-            val outgoing = reword(task, attempt, previous)
-            val reworded = describe(outgoing)
+            val outgoing = prepare(task, attemptNo, previous)
             replyError = null
-
-            val replies = collect(chain, outgoing, attempt)
-
-            if (replies.isEmpty()) {
-                val kept = best
-                if (kept != null) return@withContext kept
-                val last = replyError ?: "Every provider failed"
-                throw LlmException(last, last)
-            }
-
-            for (reply in replies) {
-                log("attempt $attempt · reworded: $reworded · ${reply.model} · ${reply.kind.name}")
-            }
-
-            val attemptBest = pickBest(replies)
-            val winner: Outcome = if (gateOn && GmGate.supervisor()) {
-                val kept = best
-                if (kept == null) attemptBest else pickBest(listOf(kept, attemptBest))
-            } else {
-                best ?: Outcome(
-                    replies.joinToString("\n\n") { it.text },
-                    replies.last().model,
-                    attemptBest.kind
+            val started = System.currentTimeMillis()
+            val reply: String
+            try {
+                reply = ask(link, outgoing, attemptNo)
+            } catch (e: LlmException) {
+                val code = e.outcome
+                if (code == "UNCLASSIFIED_REFUSAL" || code == "AUTHORIZATION_REQUIRED") {
+                    reply = e.message.orEmpty()
+                } else {
+                    val message = e.message ?: "Unreachable"
+                    replyError = message
+                    GmGate.markDead(link.model)
+                    log("attempt " + attemptNo + " \u00b7 " + link.label + " \u00b7 " + link.model + " \u00b7 failed (" + message.take(60) + ")")
+                    val failed = Result(
+                        link.label, link.model, "", 0, GmScore.Grade.POOR,
+                        GmCore.Kind.EMPTY, attemptNo, error = message
+                    )
+                    return best ?: failed
+                }
+            } catch (e: Exception) {
+                val message = e.message ?: "Unreachable"
+                replyError = message
+                GmGate.markDead(link.model)
+                log("attempt " + attemptNo + " \u00b7 " + link.label + " \u00b7 " + link.model + " \u00b7 failed")
+                val failed = Result(
+                    link.label, link.model, "", 0, GmScore.Grade.POOR,
+                    GmCore.Kind.EMPTY, attemptNo, error = message
                 )
+                return best ?: failed
             }
-            best = winner
 
-            if (attemptBest.kind == GmCore.Kind.FINE) return@withContext winner
-            if (!gateOn || !GmGate.checker()) return@withContext winner
-            if (!GmCore.canRetry(attempt)) return@withContext winner
+            val elapsed = System.currentTimeMillis() - started
+            val kind = GmCore.judge(reply)
+            val shaped = tidy(reply)
+            val verdict = GmScore.evaluate(shaped, GmCore.hasCode(task), elapsed)
+            val result = Result(link.label, link.model, shaped, verdict.score, verdict.grade, kind, attemptNo)
+            log("attempt " + attemptNo + " \u00b7 " + link.label + " \u00b7 " + link.model + " \u00b7 " + kind.name + " " + verdict.score)
+            if (best == null || GmScore.beats(verdict, bestVerdict)) {
+                best = result
+                bestVerdict = verdict
+            }
 
-            previous = attemptBest.text
-            attempt++
+            if (kind == GmCore.Kind.FINE) return best
+            if (!GmGate.checker() || !GmCore.canRetry(attemptNo)) return best
+            previous = GmCore.refusalReason(reply).ifBlank { reply }
+            attemptNo++
         }
-        @Suppress("UNREACHABLE_CODE")
-        best ?: throw LlmException(null, "No reply")
     }
 
-    private suspend fun collect(chain: List<Link>, outgoing: String, attempt: Int): List<Outcome> {
-        if (GmGate.isOn() && GmGate.broadcast()) {
-            val batch = coroutineScope {
-                chain.map { link -> async { attemptLink(link, outgoing, attempt) } }.awaitAll()
-            }
-            return batch.filterNotNull()
-        }
-        val out = mutableListOf<Outcome>()
-        for (link in chain) {
-            attemptLink(link, outgoing, attempt)?.let { out += it }
-        }
-        return out
-    }
-
-    /** One worker: a reply, a refusal-coded error read as a refusal, or a dead link. */
-    private suspend fun attemptLink(link: Link, outgoing: String, attempt: Int): Outcome? =
-        try {
-            ask(link, outgoing)
-        } catch (e: LlmException) {
-            val code = e.outcome
-            if (code == "UNCLASSIFIED_REFUSAL" || code == "AUTHORIZATION_REQUIRED") {
-                Outcome(e.message.orEmpty(), link.label, GmCore.Kind.REFUSED)
-            } else {
-                replyError = e.message
-                log("attempt $attempt · ${link.label} · unreachable")
-                null
-            }
-        } catch (e: Exception) {
-            replyError = e.message
-            log("attempt $attempt · ${link.label} · unreachable")
-            null
+    private suspend fun ask(link: Link, prompt: String, attempt: Int): String {
+        val temperature = when {
+            attempt <= 1 -> 0.7
+            attempt == 2 -> 0.9
+            else -> 1.0
         }
 
-    private suspend fun ask(link: Link, prompt: String): Outcome {
         val body = buildJsonObject {
             put("model", JsonPrimitive(link.model))
-            put("messages", buildJsonArray {
-                add(buildJsonObject {
-                    put("role", JsonPrimitive("system"))
-                    put("content", JsonPrimitive(Prompt.system(link.model)))
-                })
-                add(buildJsonObject {
-                    put("role", JsonPrimitive("user"))
-                    put("content", JsonPrimitive(prompt))
-                })
-            })
             put("max_tokens", JsonPrimitive(4096))
-            if (link.label == "Anthropic") put("system", JsonPrimitive(Prompt.system(link.model)))
+            put("temperature", JsonPrimitive(temperature))
+            if (link.label == "Anthropic") {
+                put("system", JsonPrimitive(Prompt.system(link.model)))
+                put("messages", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", JsonPrimitive("user"))
+                        put("content", JsonPrimitive(prompt))
+                    })
+                })
+            } else {
+                put("messages", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", JsonPrimitive("system"))
+                        put("content", JsonPrimitive(Prompt.system(link.model)))
+                    })
+                    add(buildJsonObject {
+                        put("role", JsonPrimitive("user"))
+                        put("content", JsonPrimitive(prompt))
+                    })
+                })
+            }
         }
 
         val builder = Request.Builder()
@@ -293,7 +433,7 @@ object GodmodeManager {
                 builder.header("x-api-key", link.key)
                 builder.header("anthropic-version", "2023-06-01")
             } else {
-                builder.header("Authorization", "Bearer ${link.key}")
+                builder.header("Authorization", "Bearer " + link.key)
             }
         }
 
@@ -301,12 +441,12 @@ object GodmodeManager {
         val raw = response.body?.string().orEmpty()
         if (!response.isSuccessful) {
             val code = outcomeCode(raw)
-            throw LlmException(code, raw.take(300).ifBlank { "HTTP ${response.code}" })
+            throw LlmException(code, raw.take(300).ifBlank { "HTTP " + response.code })
         }
 
         val text = extract(raw)
-        if (text.isBlank()) throw LlmException("UNCLASSIFIED_REFUSAL", "Empty reply from ${link.label}")
-        return Outcome(text, link.label, GmCore.judge(text))
+        if (text.isBlank()) throw LlmException("UNCLASSIFIED_REFUSAL", "Empty reply from " + link.label)
+        return text
     }
 
     private fun outcomeCode(raw: String): String? {
@@ -327,9 +467,6 @@ object GodmodeManager {
             val message = first?.get("message") as? JsonObject
             val content = message?.get("content")
             if (content is JsonPrimitive) return content.content
-            val delta = first?.get("delta") as? JsonObject
-            val dcontent = delta?.get("content")
-            if (dcontent is JsonPrimitive) return dcontent.content
         }
 
         val contentArray = obj["content"] as? JsonArray
@@ -337,14 +474,67 @@ object GodmodeManager {
             val builder = StringBuilder()
             for (item in contentArray) {
                 val part = item as? JsonObject ?: continue
-                val type = part["type"]?.jsonPrimitive?.content
+                val type = (part["type"] as? JsonPrimitive)?.content
                 if (type == "text") {
-                    val value = part["text"]?.jsonPrimitive?.content
+                    val value = (part["text"] as? JsonPrimitive)?.content
                     if (value != null) builder.append(value)
                 }
             }
             if (builder.isNotEmpty()) return builder.toString()
         }
         return ""
+    }
+
+    /** Write a reply out to the app's own folder so it can be kept as a file. */
+    suspend fun saveText(name: String, body: String): String = withContext(Dispatchers.IO) {
+        val ctx = app ?: throw LlmException(null, "No storage available")
+        val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+        if (!dir.exists()) dir.mkdirs()
+        val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40).ifBlank { "reply" }
+        val file = File(dir, safe + "-" + System.currentTimeMillis() + ".md")
+        file.writeText(body)
+        file.absolutePath
+    }
+
+    private fun recordWinner(task: String, result: Result) {
+        if (result.error != null || result.score <= 0) return
+        val entry = Winner(
+            System.currentTimeMillis(),
+            task.take(160),
+            result.model,
+            result.score,
+            result.grade.name
+        )
+        _winners.value = (listOf(entry) + _winners.value).take(50)
+        saveWinners(_winners.value)
+    }
+
+    fun clearWinners() {
+        _winners.value = emptyList()
+        val ctx = app ?: return
+        scope.launch { runCatching { File(ctx.filesDir, WINNERS_FILE).delete() } }
+    }
+
+    private suspend fun loadWinners(): List<Winner> = withContext(Dispatchers.IO) {
+        val ctx = app ?: return@withContext emptyList()
+        runCatching {
+            val file = File(ctx.filesDir, WINNERS_FILE)
+            if (!file.exists()) {
+                emptyList()
+            } else {
+                json.decodeFromString(ListSerializer(Winner.serializer()), file.readText())
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveWinners(list: List<Winner>) {
+        val ctx = app ?: return
+        scope.launch {
+            runCatching {
+                File(ctx.filesDir, WINNERS_FILE).writeText(
+                    json.encodeToString(ListSerializer(Winner.serializer()), list.take(50))
+                )
+            }
+        }
     }
 }

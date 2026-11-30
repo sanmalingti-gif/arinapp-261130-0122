@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.arin.data.AppContainer
+import com.arin.data.ChatMessage
+import com.arin.data.ChatSession
 import com.arin.godmode.GodmodeManager
 import com.arin.llm.LlmClient
 import com.arin.llm.Prompt
@@ -32,16 +34,66 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         val messages: List<Message> = emptyList(),
         val input: String = "",
         val sending: Boolean = false,
-        val error: String? = null
+        val error: String? = null,
+        val session: Long = 0L
     )
 
     private data class Step(val text: String, val kind: GmCore.Kind, val fatal: String?)
 
-    private val counter = AtomicLong(0)
+    private val store = container.chatStore
+    private val counter = AtomicLong(System.currentTimeMillis())
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     val settings = container.settingsStore.state
+
+    init {
+        viewModelScope.launch {
+            store.load()
+            val latest = store.sessions.value.firstOrNull()
+            if (latest != null) open(latest.id) else startNew()
+        }
+    }
+
+    /** Called when the screen appears, so tapping a chat in the list opens it. */
+    fun applyPendingOpen() {
+        viewModelScope.launch {
+            val id = store.consumePending() ?: return@launch
+            open(id)
+        }
+    }
+
+    fun newChat() {
+        viewModelScope.launch { startNew() }
+    }
+
+    private suspend fun startNew() {
+        val id = System.currentTimeMillis()
+        _state.value = UiState(session = id)
+        store.save(ChatSession(id, "New chat", id, emptyList()))
+    }
+
+    private suspend fun open(id: Long) {
+        val session = store.sessions.value.firstOrNull { it.id == id } ?: return
+        _state.value = UiState(
+            session = session.id,
+            messages = session.messages.map { Message(it.id, it.text, it.fromUser, it.note) }
+        )
+    }
+
+    private fun persist() {
+        val current = _state.value
+        val sessionId = if (current.session == 0L) System.currentTimeMillis() else current.session
+        if (current.session == 0L) {
+            _state.value = current.copy(session = sessionId)
+        }
+        val title = current.messages.firstOrNull { it.fromUser }?.text?.take(60)?.replace("\n", " ")
+            ?: "New chat"
+        val messages = current.messages.map { ChatMessage(it.id, it.text, it.fromUser, it.note) }
+        viewModelScope.launch {
+            store.save(ChatSession(sessionId, title, System.currentTimeMillis(), messages))
+        }
+    }
 
     fun onInput(text: String) {
         _state.value = _state.value.copy(input = text)
@@ -61,6 +113,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
             error = null,
             messages = _state.value.messages + Message(counter.incrementAndGet(), task, true)
         )
+        persist()
         if (provider == null) {
             _state.value = _state.value.copy(sending = false, error = NO_PROVIDER)
             return
@@ -153,6 +206,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
             sending = false,
             messages = _state.value.messages + Message(counter.incrementAndGet(), text, false, note)
         )
+        persist()
     }
 
     private fun fail(message: String) {

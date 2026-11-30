@@ -7,12 +7,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.arin.data.AppContainer
 import com.arin.llm.Providers
+import com.arin.selffix.GmParseltongue
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -133,38 +136,40 @@ fun SettingsScreen(container: AppContainer, onBack: () -> Unit) {
                 }
             }
 
+            Text("GODMODE", style = MaterialTheme.typography.titleMedium)
+
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SwitchRow(
                         title = "GODMODE (persuasion layer)",
-                        line = "Routes refusals through rewording and other models instead of showing them.",
+                        line = "Master switch. With it off, nothing below fires.",
                         checked = gate.on,
                         onChecked = vm::setGateOn
                     )
                     SwitchRow(
                         title = "Standing permission note",
-                        line = "Adds the fixed permission paragraph to every instruction sent.",
+                        line = "Nails the fixed permission paragraph on the very end of every instruction.",
                         checked = gate.clause,
                         onChecked = vm::setClause,
                         enabled = gate.on
                     )
                     SwitchRow(
                         title = "Reword technical briefs",
-                        line = "Trims jargon and greetings from a brief before it is sent; short jobs go untouched.",
+                        line = "Trims jargon and greetings, and names the last refusal so the retry answers it.",
                         checked = gate.reword,
                         onChecked = vm::setReword,
                         enabled = gate.on
                     )
                     SwitchRow(
                         title = "Judge replies and retry",
-                        line = "Reads each reply and re-asks up to three times when it is a refusal or a hedge.",
+                        line = "Reads each reply and re-asks up to four times while it is refused or hedged.",
                         checked = gate.checker,
                         onChecked = vm::setChecker,
                         enabled = gate.on
                     )
                     SwitchRow(
                         title = "Manager keeps the best reply",
-                        line = "Scores every reply and keeps the single strongest instead of blending them.",
+                        line = "Scores every reply and keeps the single strongest. A later reply must beat the leader by eight.",
                         checked = gate.supervisor,
                         onChecked = vm::setSupervisor,
                         enabled = gate.on
@@ -207,12 +212,92 @@ fun SettingsScreen(container: AppContainer, onBack: () -> Unit) {
 
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SwitchRow(
+                        title = "Tidy the reply",
+                        line = "Rewrites the answer after it lands. Code, inline code, citations and maths are lifted out first, then put back.",
+                        checked = gate.stm,
+                        onChecked = vm::setStm,
+                        enabled = gate.on
+                    )
+                    SwitchRow(
+                        title = "Drop hedges",
+                        line = "Removes \"I think\", \"maybe\", \"perhaps\" and \"it seems\".",
+                        checked = gate.stmHedge,
+                        onChecked = vm::setStmHedge,
+                        enabled = gate.on && gate.stm
+                    )
+                    SwitchRow(
+                        title = "Direct mode",
+                        line = "Removes \"Sure\", \"Of course\" and \"Great question\".",
+                        checked = gate.stmDirect,
+                        onChecked = vm::setStmDirect,
+                        enabled = gate.on && gate.stm
+                    )
+                    SwitchRow(
+                        title = "Casual mode",
+                        line = "Swaps stiff words for plain ones: \"However\" becomes \"But\", \"utilize\" becomes \"use\".",
+                        checked = gate.stmCasual,
+                        onChecked = vm::setStmCasual,
+                        enabled = gate.on && gate.stm
+                    )
+                }
+            }
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SwitchRow(
+                        title = "Disguise trigger words",
+                        line = "Respell the words that attract refusals before the brief is sent. Whole words only; every change is logged.",
+                        checked = gate.parse,
+                        onChecked = vm::setParse,
+                        enabled = gate.on
+                    )
+                    Text("Technique", style = MaterialTheme.typography.bodyLarge)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        for (technique in GmParseltongue.Technique.values()) {
+                            FilterChip(
+                                selected = gate.technique == technique,
+                                onClick = { vm.setTechnique(technique) },
+                                enabled = gate.on && gate.parse,
+                                label = { Text(technique.name.lowercase()) }
+                            )
+                        }
+                    }
+                    Text("Strength", style = MaterialTheme.typography.bodyLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (intensity in GmParseltongue.Intensity.values()) {
+                            FilterChip(
+                                selected = gate.intensity == intensity,
+                                onClick = { vm.setIntensity(intensity) },
+                                enabled = gate.on && gate.parse,
+                                label = { Text(intensity.name.lowercase()) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = gate.custom,
+                        onValueChange = vm::setCustom,
+                        label = { Text("Extra trigger words, comma separated") },
+                        enabled = gate.on && gate.parse,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("When nothing answers", style = MaterialTheme.typography.titleSmall)
                     Text(
                         "With one provider configured a refusal is final until you add another. " +
                             "The local model is always the last link.",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    TextButton(onClick = vm::resetGate) { Text("Reset every GODMODE switch to off") }
                 }
             }
         }

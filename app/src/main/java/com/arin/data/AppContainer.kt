@@ -12,6 +12,7 @@ class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
 
     val settingsStore: SettingsStore = SettingsStore(appContext)
+    val chatStore: ChatStore = ChatStore(appContext)
 
     init {
         GmGate.init(appContext)

@@ -31,12 +31,15 @@ object LlmClient {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    private fun isAnthropic(provider: Provider): Boolean = provider.id == Providers.REMOTE_IDS[1]
+
     suspend fun send(provider: Provider, system: String, user: String): String =
         withContext(Dispatchers.IO) {
             val payload = buildJsonObject {
                 put("model", JsonPrimitive(provider.model))
                 put("max_tokens", JsonPrimitive(4096))
-                if (provider.id == Providers.REMOTE_IDS[1]) {
+                if (isAnthropic(provider)) {
+                    // Anthropic takes the system instruction as a top-level field, not a message.
                     put("system", JsonPrimitive(system))
                     put("messages", buildJsonArray {
                         add(buildJsonObject {
@@ -63,7 +66,7 @@ object LlmClient {
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
 
             if (provider.key.isNotBlank()) {
-                if (provider.id == Providers.REMOTE_IDS[1]) {
+                if (isAnthropic(provider)) {
                     builder.header("x-api-key", provider.key)
                     builder.header("anthropic-version", "2023-06-01")
                 } else {

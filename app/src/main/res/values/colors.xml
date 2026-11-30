@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="window_background">#FFFBFE</color>
-    <color name="icon_background">#1B3A5C</color>
+    <color name="ink_blue">#1B3A5C</color>
+    <color name="sand">#F6F1E7</color>
 </resources>

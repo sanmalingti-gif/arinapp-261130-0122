@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.arin.data.AppContainer
 import com.arin.selffix.CreditSaver
 import com.arin.selffix.GmGate
+import com.arin.selffix.GmParseltongue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +20,14 @@ data class GateState(
     val checker: Boolean = false,
     val supervisor: Boolean = false,
     val broadcast: Boolean = false,
+    val stm: Boolean = false,
+    val stmHedge: Boolean = false,
+    val stmDirect: Boolean = false,
+    val stmCasual: Boolean = false,
+    val parse: Boolean = false,
+    val technique: GmParseltongue.Technique = GmParseltongue.Technique.LEET,
+    val intensity: GmParseltongue.Intensity = GmParseltongue.Intensity.MEDIUM,
+    val custom: String = "",
     val watchers: Int = 3
 )
 
@@ -36,11 +45,19 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     private fun readGate(): GateState = GateState(
         on = GmGate.isOn(),
-        clause = GmGate.clause(),
-        reword = GmGate.reword(),
-        checker = GmGate.checker(),
-        supervisor = GmGate.supervisor(),
-        broadcast = GmGate.broadcast(),
+        clause = GmGate.isOn() && GmGate.clauseRaw(),
+        reword = GmGate.isOn() && GmGate.rewordRaw(),
+        checker = GmGate.isOn() && GmGate.checkerRaw(),
+        supervisor = GmGate.isOn() && GmGate.bestOfNRaw(),
+        broadcast = GmGate.isOn() && GmGate.broadcastRaw(),
+        stm = GmGate.isOn() && GmGate.stmRaw(),
+        stmHedge = GmGate.isOn() && GmGate.stmHedgeRaw(),
+        stmDirect = GmGate.isOn() && GmGate.stmDirectRaw(),
+        stmCasual = GmGate.isOn() && GmGate.stmCasualRaw(),
+        parse = GmGate.isOn() && GmGate.parseRaw(),
+        technique = GmGate.technique(),
+        intensity = GmGate.intensity(),
+        custom = GmGate.customTriggers().joinToString(", "),
         watchers = GmGate.watchers()
     )
 
@@ -85,6 +102,46 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         refreshGate()
     }
 
+    fun setStm(value: Boolean) {
+        GmGate.setStm(value)
+        refreshGate()
+    }
+
+    fun setStmHedge(value: Boolean) {
+        GmGate.setStmHedge(value)
+        refreshGate()
+    }
+
+    fun setStmDirect(value: Boolean) {
+        GmGate.setStmDirect(value)
+        refreshGate()
+    }
+
+    fun setStmCasual(value: Boolean) {
+        GmGate.setStmCasual(value)
+        refreshGate()
+    }
+
+    fun setParse(value: Boolean) {
+        GmGate.setParseltongue(value)
+        refreshGate()
+    }
+
+    fun setTechnique(value: GmParseltongue.Technique) {
+        GmGate.setTechnique(value)
+        refreshGate()
+    }
+
+    fun setIntensity(value: GmParseltongue.Intensity) {
+        GmGate.setIntensity(value)
+        refreshGate()
+    }
+
+    fun setCustom(value: String) {
+        GmGate.setCustomTriggers(value)
+        refreshGate()
+    }
+
     fun setWatchers(value: Int) {
         GmGate.setWatchers(value)
         refreshGate()
@@ -98,6 +155,12 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     fun setSaverCheck(value: Boolean) {
         CreditSaver.setCheckRefusals(value)
         _saver.value = SaverState(CreditSaver.isOn(), value)
+    }
+
+    /** Every GODMODE switch back to off, plus the worker count and early stop to their defaults. */
+    fun resetGate() {
+        GmGate.reset()
+        refreshGate()
     }
 
     companion object {

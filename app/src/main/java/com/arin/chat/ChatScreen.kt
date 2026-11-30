@@ -13,7 +13,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
@@ -40,12 +42,19 @@ import com.arin.llm.Providers
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(container: AppContainer, onSettings: () -> Unit, onGodmode: () -> Unit) {
+fun ChatScreen(
+    container: AppContainer,
+    onSettings: () -> Unit,
+    onGodmode: () -> Unit,
+    onHistory: () -> Unit
+) {
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.factory(container))
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val provider = remember(settings) { Providers.active(settings) }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(Unit) { vm.applyPendingOpen() }
 
     LaunchedEffect(state.messages.size) {
         if (state.messages.isNotEmpty()) {
@@ -58,6 +67,12 @@ fun ChatScreen(container: AppContainer, onSettings: () -> Unit, onGodmode: () ->
             TopAppBar(
                 title = { Text("arin") },
                 actions = {
+                    IconButton(onClick = vm::newChat) {
+                        Icon(Icons.Default.Add, contentDescription = "New chat")
+                    }
+                    IconButton(onClick = onHistory) {
+                        Icon(Icons.Default.History, contentDescription = "Chat history")
+                    }
                     IconButton(onClick = onGodmode) {
                         Icon(Icons.Default.Bolt, contentDescription = "GODMODE")
                     }
